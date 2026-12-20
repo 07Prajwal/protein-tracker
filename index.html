@@ -2,6 +2,15 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.supabase.co; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; object-src 'none'">
 <title>Protein tracker</title><link rel="stylesheet" href="style.css"></head>
-<body><header><nav><strong><i></i>Protein</strong><button id="daily">Daily log</button><button id="foods">Foods</button><button id="sync">Local only</button></nav></header>
-<main></main><dialog><form></form></dialog>
+<body class="locked"><header><nav><strong><i></i>Protein</strong><button id="daily">Daily log</button><button id="foods">Foods</button><button id="sync">Lock</button></nav></header>
+<section id="gate">
+<div class="icon" aria-hidden="true"></div>
+<h1>Protein Tracker</h1>
+<p>Enter your password to see your daily log.</p>
+<form id="login" method="post">
+<label>Password<input required type="password" autocomplete="current-password" id="secret"></label>
+<button class="blue">Unlock</button>
+<output id="notice" role="alert"></output>
+</form></section>
+<div role="status"><button id="status" title="Check sync status"></button></div><main></main><dialog><form></form></dialog>
 <script type="module" src="app.mjs"></script></body></html>

@@ -15,6 +15,7 @@ const positive=n=>Number.isFinite(n)&&n>0&&n<=1e7
 const string=s=>typeof s==='string'&&s.trim().length>0
 const food=f=>string(f.id)&&string(f.name)&&string(f.unit)&&positive(f.size)&&positive(f.grams)
 export function validate(d){
+ for(const list of [d.foods,d.entries])if(!Array.isArray(list)||new Set(list.map(v=>v.id)).size!==list.length)throw Error("Invalid or duplicate records")
  if(!positive(d.target)||!d.foods.every(food)||!d.entries.every(e=>food(e.food)&&positive(e.qty)&&string(e.id)&&/^\d{4}-\d\d-\d\d$/.test(e.date)))throw Error('Invalid tracker data')
  return d
 }

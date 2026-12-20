@@ -1,42 +1,55 @@
-# Protein tracker
+# Protein Tracker
 
-Run from this directory with Python 3 and a recent Node (tested with 24). No build or package installation is needed.
+Static single-account tracker for GitHub Pages and Supabase. The password is verified by Supabase Auth. The page has no registration, email prompt, manual transfer or local unlock fallback. Food estimates, daily entries, the target and the calendar work after unlock. A saved entry retains the estimate used at the time.
+
+## Password-only login with a private account address
+
+The browser sends only the password in JSON to the project's tracker-login Edge Function. The function reads the fixed email from its environment and uses Supabase Auth's password grant. Both upstream requests use only the publishable API key. The function checks the returned user ID and email against its configuration. Only a successful owner login receives a normal Supabase session, including the owner's email in the user object and possibly the JWT. There is no server session store. Refresh, logout and RLS-protected tracker reads and conditional updates still go directly to Supabase.
+
+### Dashboard setup for the existing project (not performed)
+
+1. Confirm the tracker project in Dashboard. Under Authentication → Users locate the existing confirmed owner and its UUID. Leave the email, password, UUID and existing protein_logs row unchanged. Check email/password login is enabled, new sign-ups and anonymous sign-ins are disabled, and the UID matches the row owner. Keep the existing RLS policies. Do **not** rerun schema.sql. This flow has no CAPTCHA or MFA challenge screen. If those are required, keep them enabled and do not launch this version.
+2. Review [login-limit.sql](supabase/login-limit.sql). In SQL Editor run it once as the database owner. It adds a private one-row timestamp budget and one public, parameterless, anon-executable RPC. It does not reference the log or Auth tables. Keep tracker_guard out of Data API exposed schemas. The public schema must be available to the Data API. Run [check-limit.sql](supabase/check-limit.sql) as one complete block before launch. It checks permissions, the burst and hourly limits and expiry inside a transaction ending in ROLLBACK. Stop if there is an error and roll back any open transaction. Do not grant anon table access to fix errors.
+3. In [Edge Function Secrets](https://supabase.com/dashboard/project/_/functions/secrets) add the four values below. Enter private values only in Dashboard. The platform supplies SUPABASE_URL. Never store the password in function configuration. The handler does not read any service-role, secret API or database key. Review other functions with access to the project's shared environment before adding private values.
+
+   | Secret name | Value |
+   | --- | --- |
+   | TRACKER_EMAIL | Existing confirmed Auth email, unchanged |
+   | TRACKER_USER_ID | Existing owner UUID, lowercase |
+   | TRACKER_ORIGIN | https://07prajwal.github.io with no path or trailing slash |
+   | TRACKER_PUBLISHABLE_KEY | Same sb_publishable_ key as the public tracker config |
+
+4. Under Edge Functions → Deploy a new function → Via Editor, name it **tracker-login**. Replace the entire index.ts with [the standalone handler](supabase/functions/tracker-login/index.ts). Deploy only after review. In this function's settings turn **Verify JWT with legacy secret** off (verify_jwt=false) and save. Leave verification unchanged on all other functions. There is no token before login. The public key identifies the project, not the caller. The function authenticates through Auth. There are no imports or packages to add. See [Dashboard deployment](https://supabase.com/docs/guides/functions/quickstart-dashboard), [secrets](https://supabase.com/docs/guides/functions/secrets) and [function auth](https://supabase.com/docs/guides/functions/auth).
+5. After deployment, use dummy requests first. Check that a disallowed Origin gets no CORS grant, allowed POST preflight gets 204 and a single wrong password from the allowed origin produces a generic 401 with no user data. Check log capture using dummy input before real login. Dashboard Test without the correct Origin and apikey should fail. Do not paste real passwords or sessions into diagnostic tools. A 503 indicates the limiter, configuration or upstream service is unavailable. A 429 indicates throttling. Never bypass the guard on error.
+6. When separately authorized, update the Pages client together, including app.mjs, sync.mjs and config.mjs. Keep the existing project URL and publishable key. There is no alias setting. Close old tabs after reconciling any pending edits. Unlock on the HTTPS Pages site. The empty existing account should display Synced · v1 without inserting a row. Verify with a second trusted device before relying on sync. Do not copy tokens into reports. To disable login, re-enable JWT verification or disable the function. Existing Auth sessions can remain active. No rollback of tracker data is required.
+
+### Boundaries and abuse review
+
+- The fixed account makes this a public password-guessing target. Each attempt, including successful ones, consumes one of **5 slots per rolling 10 minutes and 20 per rolling hour** across all devices and regions. A PostgreSQL row lock serializes admission. Only timestamps are stored. Configuration errors, missing RPC, timeouts and unexpected replies block login. The function cannot reset the budget. Its narrowly scoped SQL security-definer helper has a fixed search path, no parameters and no dynamic SQL.
+- The shared budget trades availability for protection. Anyone with the public key can consume slots, even by calling the RPC directly. This may block new logins or reveal whether the budget is exhausted. It does not give access to tracker records. Existing sessions refresh independently. Floods may still consume infrastructure resources. Monitor failures, use a strong unique password and add ingress controls or a verified challenge before launch if this denial-of-service risk is unacceptable.
+- Supabase's [Auth limits](https://supabase.com/docs/guides/auth/rate-limits) still apply. The Auth service may see a shared egress IP. The handler does not trust visitor IP headers or request privileged IP forwarding. Anyone already knowing the email could attempt direct Supabase Auth separately. The function cannot throttle those attempts or hide unrelated project endpoints.
+- CORS permits one exact HTTPS origin, POST and its OPTIONS preflight. No wildcard, credentials mode, localhost or null origin. Non-browser callers can forge Origin. All projects on the same GitHub Pages hostname share an origin, including storage and password-manager scope. A dedicated hostname provides stronger isolation. Use a trusted HTTPS origin and update TRACKER_ORIGIN to match if moving.
+- The handler sends credentials only in POST bodies, rejects extra input fields, limits input to 4096 bytes and 1024 password characters, refuses redirects and emits no console logs. It never echoes upstream errors or headers. Responses use no-store. Supabase infrastructure and private Auth audit logs may still record identifiers, status, IPs and metadata. Restrict log access, disable body/header capture, review log drains and never log requests, successful responses or JWTs. The guarantee covers public code and unauthenticated responses, not trusted project operators or an authenticated owner's browser.
+- This is a password-only flow. The handler rejects sessions that report verified MFA factors. It is not an MFA enforcement layer. Never weaken existing MFA or project policy to support this client.
+
+## Sync and privacy
+
+- New page loads require an online sign-in. The app uses the user's access token for Data API requests. The existing RLS ownership policy checks auth.uid() against user_id for reads and writes. The client only reads and conditionally updates the authenticated user's existing row. The public key alone cannot unlock it.
+- Tokens stay in memory. Lock clears the view and session and attempts to revoke the current refresh session. Other devices stay signed in. A network outage can prevent revocation and issued access tokens can remain valid until expiry. Pages on the same hostname share an origin, so only use a trusted device and trusted sibling sites. A dedicated hostname provides better isolation.
+- Edits made in an unlocked tab are queued locally before sync. Online checks run after edits, on reconnect, on focus and every 20 seconds, deferred while a dialog is open. Tap the status to retry. **Synced** shows the last confirmed revision. **Pending** means keep this browser's site data. Offline edits survive reload, but reopening needs online authentication. The app has no offline cold start.
+- Pending data and merge history use AES-GCM with a password-derived key, a random salt and PBKDF2-SHA256 (600,000 iterations). No password or token is saved by the app. This protects queued data at rest, not against scripts running in the unlocked origin or offline guessing of a weak password. Wait for Synced on every device before changing the password. A reset can leave queued edits inaccessible. Never clear site data to fix a queue error. Revert to the previous password through trusted account administration if needed to recover pending edits.
+- Use one tab per browser. Web Locks serialize storage updates. A stale tab stops rather than replacing another queue. Across devices the app merges by food ID, entry ID and target using the last shared snapshot. A version-filtered PATCH prevents stale writes. If the version changed, the app rereads and reconciles. Conflicting changes, including edit versus delete, require choosing a version. Close the dialog to retain both without writing. Tap the conflict status to reopen. Different additions have distinct IDs, so duplicate real-world meals logged on two devices need manual deduplication.
+- The tracker stores a full JSON snapshot per user. Very large histories can hit local storage limits. A failed local save is reported and never sent as a successful change.
+
+## Checks
+
+Run with Node 24 (native TypeScript loading) and Python 3 from this folder. No dependencies or build step.
 
 ```sh
 node --test
 python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Open http://127.0.0.1:8080/ in a modern browser. Use localhost or HTTPS for secure browser APIs. Use the same address and browser profile each time. Storage is local to the origin and unencrypted. Clearing site data loses unsynced changes. Use a trusted personal device and one tab at a time.
+Open http://127.0.0.1:8080/ for local layout review only. The production CORS setting deliberately rejects local sign-ins. Run live checks on the configured HTTPS site only, in a current browser supporting Web Crypto, Web Locks and AbortSignal.timeout. Tests use simulated responses. After setup, verify a wrong password stays locked, sign in on two devices, add different entries offline, reconnect and verify both survive. Change the same target differently while offline and verify a choice is requested. Confirm Lock hides the log. These live checks require user authorization and can change cloud data.
 
-Choose a day in the calendar, then Add entry. Amounts scale as quantity × reference protein ÷ reference quantity. Foods contains the seven editable estimates supplied by the user. Changes preserve old logs. In Edit, choose the current food instead of the saved estimate to recalculate. Delete is inside Edit. One target applies to all dates. The ring caps at 100% while the total continues increasing.
-
-## Optional manual sync
-
-1. Create a separate hosted Supabase project. Leave the finance project alone. In SQL Editor run [schema.sql](schema.sql) once. Enable the Data API with public as an exposed schema. Check that protein_logs has RLS enabled, the own_log policy and no other policies. Only authenticated users have API privileges, restricted to their own row.
-2. Under Authentication enable email/password, disable public signups and anonymous sign-ins. In Users → Add user → Create new user, enter your own email and a unique password and auto-confirm the verified address you control.
-3. From Connect or Project Settings copy the project URL and publishable key to the empty strings in [config.mjs](config.mjs). Use https://PROJECT_REF.supabase.co without a trailing slash and the sb_publishable_ key. Never include a password, database URL, secret or service role key in files.
-4. Reload. On the device holding the log choose Sync · local → Upload, enter that account and confirm. On a second device choose Download with the same account. Each action authenticates afresh. The app keeps no password or token in local storage. A successful transfer binds that local copy to the account. Use a separate browser profile for another account.
-5. Download before editing on another device and upload after editing. Saved · vN is the last exchanged version, not a live check. Unsynced means local edits are pending. Transfers replace the full destination including foods and target. There is no automatic merge. Stale uploads are blocked. If versions differ, record local changes separately, download the latest copy, reapply changes and upload. A failed network response can leave an upload unconfirmed. Check the other device before proceeding.
-
-## Optional GitHub Pages
-
-Create a new repository for this folder, commit these files at the root of main and push. In Settings → Pages choose Deploy from a branch → main → / (root) → Save. Use the generated HTTPS address. Paths are relative. GitHub project sites under one hostname share browser storage access. For isolation from other sites use a dedicated hostname or separate Pages account. Localhost data does not migrate automatically. Upload from localhost first and download on Pages.
-
-## Verification
-
-Node tests use simulated network responses. For a browser check in a fresh profile, select December 31, save 2 eggs and verify 12 g and 88 g remaining. Reload and reselect the date. Set target to 12, check green progress, then edit or delete the entry. Try editing a reference and check that existing entries retain their values. Check January navigation and the phone layout.
-
-After remote setup verify a round trip between two browsers. Edit both from the same revision and confirm the second upload fails. In Supabase verify that an unauthenticated Data API request cannot read the table and a second authenticated account cannot see or update the first account's row.
-
-Reference material includes the [finance README](https://github.com/07Prajwal/finance), [Supabase keys](https://supabase.com/docs/guides/api/api-keys) and [row security](https://supabase.com/docs/guides/database/postgres/row-level-security).
-
-### Public file checklist
-
-For 07Prajwal/protein-tracker the default project URL is https://07prajwal.github.io/protein-tracker/. Publish only these files from the root, including the hidden .nojekyll marker to skip Jekyll processing.
-
-- index.html, style.css, app.mjs, model.mjs, sync.mjs and config.mjs are the runtime files.
-- README.md, schema.sql and tracker.test.mjs are also public in a root deployment.
-- .nojekyll is public in the repository. Treat it as public even if the host filters dotfiles.
-
-Use a fresh repository and inspect the staged files before committing. Keep exports, credentials, local backups and personal records out of the repository. Anyone can read the project URL, publishable key and starter estimates. Keep RLS enabled and review new tables and grants before exposing them. If your first upload already succeeded locally, select Download on the new Pages origin before logging there. Do not enter a password on an untrusted origin.
+Public files in a root deployment are .nojekyll, index.html, style.css, app.mjs, model.mjs, sync.mjs, config.mjs, README.md, schema.sql tracker.test.mjs and the supabase/ directory (function source, limiter SQL, rollback check and dummy tests). The starter estimates are public. Keep logs, exports and private configuration outside the repository.

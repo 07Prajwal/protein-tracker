@@ -1,40 +1,59 @@
-import {initial,key,move,month,total,protein,validate} from './model.mjs'
-import {configured,connect} from './sync.mjs'
-const $=s=>document.querySelector(s), main=$('main'), dialog=$('dialog'), form=$('form')
+import {key,move,month,total,protein,validate} from './model.mjs'
+import * as config from './config.mjs'
+import {isConfigured,connect,plan,seal,restore,queueKey,SessionEnded,Retry,equal} from './sync.mjs'
+const configured=isConfigured(config)
+const $=s=>document.querySelector(s), main=$('main'), dialog=$('dialog'), form=$('dialog form')
 const storage='protein.tracker.v1'
-let raw, state, date=new Date(), library=false
-try{
- raw=localStorage.getItem(storage)
- state=raw?JSON.parse(raw):{data:initial(),revision:0}
- validate(state.data)
-}catch{
- main.textContent='Cannot load local data. Check browser storage before reloading.'
- throw Error('Storage unavailable')
+let raw,state,cloud,encryption,salt,date=new Date(),library=false
+let ready=false,busy=false,saving=false,blocked=false,again=false
+function status(text){
+ $('#status').textContent=text
+ $('#status').dataset.kind=text.startsWith('Synced')?'ok':text.startsWith('Syncing')?'busy':'attention'
 }
+const pending=()=>state?.dirty?' · Pending on this device':''
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const fmt=n=>+n.toFixed(3)
 const label=(d,options)=>d.toLocaleDateString('en-US',options)
 const arrow=(action,dir,unit)=>`<button data-action="${action}" aria-label="${dir?'Next':'Previous'} ${unit}" class="arrow">${dir?'›':'‹'}</button>`
-function save(next){
+async function commit(next){
+ saving=true
+ dialog.inert=true
+ main.inert=true
+ $('#sync').disabled=true
  try{
   validate(next.data)
-  if(localStorage.getItem(storage)!==raw)throw Error()
-  const value=JSON.stringify(next)
-  localStorage.setItem(storage,value)
-  raw=value
-  state=next
- }catch{alert('Not saved. Check storage space or reload to see changes from another tab.');return}
- dialog.close()
- render()
+  const value=next.dirty?await seal(next,encryption,salt):null
+  await navigator.locks.request(storage,()=>{
+   if(localStorage.getItem(storage)!==raw){
+    blocked=true
+    throw Error('Another tab changed this tracker. Reload before editing.')
+   }
+   if(value===null)localStorage.removeItem(storage)
+   else localStorage.setItem(storage,value)
+   raw=value
+   state=next
+  })
+ }finally{
+  saving=false
+  dialog.inert=false
+  main.inert=blocked
+  $('#sync').disabled=false
+ }
 }
-function change(fn){
+async function change(fn){
+ if(saving||blocked)return
  const data=structuredClone(state.data)
  fn(data)
- save({...state,data,dirty:true})
+ try{
+  await commit({...state,data,dirty:true})
+  dialog.close()
+  render()
+  status(conflict?'Conflict · Saved locally. Tap to review.':'Saved locally · Sync pending')
+  sync()
+ }catch{alert(blocked?'Another tab changed this tracker. Reload.':'Edit not saved. Check storage and input values.')}
 }
 function render(){
- const {data,dirty,revision}=state
- $('#sync').textContent=revision?(dirty?'Unsynced':'Saved · v'+revision):configured?'Sync · local':'Local only'
+ const {data}=state
  $('#daily').classList.toggle('active',!library)
  $('#foods').classList.toggle('active',library)
  if(library){
@@ -91,11 +110,11 @@ function entry(i){
  ${num('qty','Quantity <span id="unit"></span>',e?.qty??options[0].size)}<output></output>`,
  'Save entry',v=>change(d=>{d.entries[i??d.entries.length]={id:e?.id??crypto.randomUUID(),date:key(date),food:options[v.food],qty:+v.qty}}),
  e&&(()=>change(d=>d.entries.splice(i,1))))
- const select=$('select'),qty=$('input')
+ const select=$('select'),qty=$('dialog input')
  function preview(){
   const f=options[select.value]
   $('#unit').textContent='('+f.unit+')'
-  $('output').textContent='Estimated protein · '+(qty.validity.valid?fmt(protein(f,+qty.value)):'—')+' g'
+  $('dialog output').textContent='Estimated protein · '+(qty.validity.valid?fmt(protein(f,+qty.value)):'—')+' g'
  }
  select.onchange=()=>{qty.value=options[select.value].size;preview()}
  qty.oninput=preview
@@ -109,40 +128,165 @@ main.onclick=e=>{
  const b=e.target.closest('[data-action]')
  if(b){actions[b.dataset.action](b);render()}
 }
-$('#daily').onclick=()=>{library=false;render()}
-$('#foods').onclick=()=>{library=true;render()}
-$('#sync').onclick=()=>{
- if(!configured)return modal('Local only','<p>Saved in this browser. To enable manual Supabase sync, follow the README and set config.mjs.</p>')
- modal('Manual sync',`<p>Use your tracker account. This browser keeps a local copy after sync.</p>
- <label>Email<input name="email" type="email" autocomplete="username" required></label>
- <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
- <label>Action<select name="action"><option>Download</option><option>Upload</option></select></label><output></output>`,'Continue',async v=>{
- const button=form.querySelector('.blue'),message=$('output')
- button.disabled=true
- form.elements.password.value=''
- message.textContent='Checking cloud version…'
- try{
-  const cloud=await connect(v.email,v.password)
-  if(state.owner&&state.owner!==cloud.owner)throw Error('This browser is linked to another account.')
-  const row=await cloud.read()
-  if(!dialog.open||!button.isConnected)return
-  const rev=row?.revision??0
-  let data=state.data,revision=rev
-  if(v.action==='Upload'){
-   if(rev!==state.revision)throw Error('Versions differ. Preserve local edits before downloading the cloud copy.')
-   if(!confirm('Upload all local data to '+v.email+' and replace cloud version '+rev+'?'))return dialog.close()
-   const previous=raw
-   await cloud.write(data,rev)
-   if(previous!==raw||!button.isConnected)return alert("Upload completed. Local changes kept. Check cloud version.")
-   revision++
-  }else{
-   if(!row)throw Error('No cloud copy yet. Upload from your first device.')
-   data=validate(row.payload)
-   if(!confirm('Replace ALL local data including unsynced changes with '+v.email+' version '+rev+'?'))return dialog.close()
-  }
-  save({data,revision,owner:cloud.owner,dirty:false})
- }catch(error){message.textContent=error.message}
- finally{button.disabled=false}
+$('#daily').onclick=()=>{if(ready&&!blocked){library=false;render()}}
+$('#foods').onclick=()=>{if(ready&&!blocked){library=true;render()}}
+function lock(reason=''){
+ if(saving)return
+ blocked=true
+ ready=false
+ cloud?.close()
+ cloud=null
+ state=encryption=raw=null
+ dialog.close()
+ form.replaceChildren()
+ form.onsubmit=null
+ library=false
+ main.replaceChildren()
+ document.body.classList.add('locked')
+ $('#notice').textContent=reason
+ $('#login button').disabled=false
+ status('')
+}
+$('#sync').onclick=()=>lock()
+window.addEventListener('pagehide',()=>{if(!saving)lock()})
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+window.addEventListener('storage',event=>{
+ if(ready&&cloud&&(event.key===storage||!event.key)&&localStorage.getItem(storage)!==raw){
+  blocked=true
+  main.inert=true
+  status('Another tab changed the local copy. Reload to continue.')
+ }
+})
+
+function reveal(){
+ document.body.classList.remove('locked')
+ main.inert=false
+ render()
+}
+function resolve(row,result){
+ const choices=new Map()
+ function detail(value){
+  if(value===undefined)return 'Deleted'
+  if(typeof value==='number')return value+' g'
+  if(value.food)return value.date+' · '+value.food.name+' · '+value.qty+' '+value.food.unit+' · '+fmt(protein(value.food,value.qty))+' g protein'
+  if(value.name)return value.name+' · '+value.size+' '+value.unit+' · '+value.grams+' g protein'
+  return JSON.stringify(value,null,2)
+ }
+ const fields=result.conflicts.map(({key,mine,theirs},i)=>
+  `<fieldset><legend>${esc(key.split('/')[0])}</legend>
+   <label><input type="radio" name="c${i}" value="local" required> This device</label><pre>${esc(detail(mine))}</pre>
+   <label><input type="radio" name="c${i}" value="remote"> Cloud</label><pre>${esc(detail(theirs))}</pre></fieldset>`).join('')
+ status('Conflict · Both copies kept. Tap to review.')
+ modal('Resolve changes','<p>Choose which version to keep for each conflict. Other changes merge automatically. Closing keeps both copies pending.</p>'+fields,
+ 'Apply choices and sync',async values=>{
+  if(blocked||saving)return
+  result.conflicts.forEach(({key},i)=>choices.set(key,values['c'+i]))
+  const selected=plan(state,row,choices)
+  try{
+   await commit({owner:cloud.owner,revision:row.revision,base:row.payload,data:selected.data,dirty:selected.dirty})
+   conflict=false
+   dialog.close()
+   render()
+   sync()
+  }catch{alert('Could not save choices. Check storage or reload.')}
  })
 }
-render()
+let conflict=false
+$('#status').onclick=()=>{if(!dialog.open){conflict=false;sync()}}
+async function sync(){
+ if(!ready||!cloud||blocked||conflict)return
+ if(busy||saving){again=true;return}
+ if(dialog.open){again=true;return}
+ const active=cloud
+ busy=true
+ again=false
+ if(!navigator.onLine)status('Offline'+pending())
+ else if(state?.dirty)status('Syncing…'+pending())
+ const stale=()=>active!==cloud||blocked||saving||dialog.open
+ try{
+  const row=await active.read()
+  if(stale()){again=true;return}
+  const result=plan(state,row)
+  if(result.conflicts.length){
+   // Migrate a pending legacy record before displaying a conflict.
+   if(raw&&!JSON.parse(raw).encrypted)await commit({...state,owner:active.owner,dirty:true})
+   conflict=true
+   reveal()
+   resolve(row,result)
+   return
+  }
+  const next={owner:active.owner,revision:row.revision,base:row.payload,data:result.data,dirty:result.dirty}
+  if(result.dirty)next.attempt=result.data
+  if(!equal(next,state)||(!result.dirty&&raw)||document.body.classList.contains('locked')){
+   await commit(next)
+   reveal()
+  }
+  if(result.dirty){
+   status('Syncing… · Pending on this device')
+   const sent=state
+   const saved=await active.write(result.data,row.revision)
+   if(stale()||state!==sent){again=true;return}
+   await commit({owner:active.owner,data:saved.payload,base:saved.payload,revision:saved.revision,dirty:false})
+  }
+  status('Synced · v'+state.revision)
+ }catch(e){
+  if(active!==cloud)return
+  if(blocked){lock('Tracker changed in another tab. Reload to continue.');return}
+  if(e instanceof SessionEnded){if(saving){again=true;return}lock('Session ended. Unlock again to resume sync.');return}
+  if(e instanceof Retry){status('Cloud changed · Rechecking…');setTimeout(sync,500);return}
+  const message=!navigator.onLine?'Offline':e.name==='QuotaExceededError'?'Storage full':e.name==='Error'?e.message:'Cannot process cloud data.'
+  if(document.body.classList.contains('locked'))lock(message+' Unlock again to retry.')
+  else status(message+pending()+(blocked?'':' · Retrying automatically'))
+ }finally{
+  busy=false
+  if(again&&!saving&&!dialog.open&&!blocked&&!conflict)queueMicrotask(sync)
+ }
+}
+const login=$('#login')
+if(!configured||!navigator.locks||!crypto.subtle||!AbortSignal.timeout){
+ $('#notice').textContent=!configured?'Check the Supabase project URL and publishable key. See README.':'Use HTTPS or localhost in a browser with Web Locks.'
+ $('#login button').disabled=true
+ $('#secret').disabled=true
+}
+login.onsubmit=async event=>{
+ event.preventDefault()
+ if(busy){$('#notice').textContent='Finishing previous session. Try again shortly.';return}
+ if(!configured||cloud||$('#login button').disabled)return
+ $('#login button').disabled=true
+ $('#notice').textContent='Verifying…'
+ let password=$('#secret').value
+ $('#secret').value=''
+ try{
+  cloud=await connect(password,config)
+  blocked=conflict=false
+  raw=localStorage.getItem(storage)
+  const record=raw?JSON.parse(raw):null
+  salt=record?.salt??[...crypto.getRandomValues(new Uint8Array(16))]
+  encryption=await queueKey(password,salt)
+  password=null
+  if(record){
+   try{
+    state=record.encrypted?await restore(record,encryption,cloud.owner):record
+    validate(state.data)
+    if(state.owner&&state.owner!==cloud.owner)throw Error()
+    if(!Number.isSafeInteger(state.revision)||state.revision<0)throw Error()
+   }catch{throw Error('Cannot open the previous copy. Check account or password changes. Local data retained.')}
+   if(!record.encrypted){
+    // Keep the legacy copy until we have successfully read the matching row.
+    state.dirty=Boolean(state.dirty||!state.owner)
+   }else{
+    reveal()
+    status('Resuming pending changes…')
+   }
+  }
+  ready=true
+  $('#notice').textContent='Loading tracker…'
+  await sync()
+ }catch(e){lock(e instanceof SyntaxError?'Cannot read local data. Existing copy retained.':e.message)}
+ finally{password=null}
+}
+setInterval(sync,20000)
+window.addEventListener('online',sync)
+window.addEventListener('offline',()=>{if(cloud&&!conflict)status('Offline'+pending())})
+window.addEventListener('focus',sync)
+dialog.addEventListener('close',()=>{if(again&&!busy)sync()})
