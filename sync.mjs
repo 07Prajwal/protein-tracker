@@ -1,4 +1,4 @@
-import {validate,initial} from './model.mjs'
+import {validate,initial} from './model.mjs?v=gate-2'
 
 export const isConfigured=({url,publishableKey})=>/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)
  && publishableKey.startsWith('sb_publishable_')

@@ -38,6 +38,7 @@ test('Pages assets and module imports resolve under the project path',async()=>{
  async function visit(url){
   assert.ok(url.href.startsWith(base.href),'Asset outside project')
   const file=url.pathname.slice(base.pathname.length)
+  if(file!=='index.html')assert.equal(url.search,'?v=gate-2','Stale asset URL: '+file)
   if(seen.has(file))return
   seen.add(file)
   const source=await readFile(new URL(file,import.meta.url),'utf8')

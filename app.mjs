@@ -1,6 +1,6 @@
-import {key,move,month,total,protein,validate} from './model.mjs'
-import * as config from './config.mjs'
-import {isConfigured,connect,plan,seal,restore,queueKey,SessionEnded,Retry,equal} from './sync.mjs'
+import {key,move,month,total,protein,validate} from './model.mjs?v=gate-2'
+import * as config from './config.mjs?v=gate-2'
+import {isConfigured,connect,plan,seal,restore,queueKey,SessionEnded,Retry,equal} from './sync.mjs?v=gate-2'
 const configured=isConfigured(config)
 const $=s=>document.querySelector(s), main=$('main'), dialog=$('dialog'), form=$('dialog form')
 const storage='protein.tracker.v1'
@@ -144,7 +144,9 @@ function lock(reason=''){
  main.replaceChildren()
  document.body.classList.add('locked')
  $('#notice').textContent=reason
- $('#login button').disabled=false
+ loginButton.textContent='Unlock'
+ loginButton.disabled=false
+ $('#secret').disabled=false
  status('')
 }
 $('#sync').onclick=()=>lock()
@@ -243,16 +245,14 @@ async function sync(){
  }
 }
 const login=$('#login')
-if(!configured||!navigator.locks||!crypto.subtle||!AbortSignal.timeout){
- $('#notice').textContent=!configured?'Check the Supabase project URL and publishable key. See README.':'Use HTTPS or localhost in a browser with Web Locks.'
- $('#login button').disabled=true
- $('#secret').disabled=true
-}
+const loginButton=$('#login button')
 login.onsubmit=async event=>{
  event.preventDefault()
  if(busy){$('#notice').textContent='Finishing previous session. Try again shortly.';return}
- if(!configured||cloud||$('#login button').disabled)return
- $('#login button').disabled=true
+ if(!configured||cloud||loginButton.disabled)return
+ loginButton.disabled=true
+ loginButton.textContent='Verifying…'
+ $('#secret').disabled=true
  $('#notice').textContent='Verifying…'
  let password=$('#secret').value
  $('#secret').value=''
@@ -290,3 +290,14 @@ window.addEventListener('online',sync)
 window.addEventListener('offline',()=>{if(cloud&&!conflict)status('Offline'+pending())})
 window.addEventListener('focus',sync)
 dialog.addEventListener('close',()=>{if(again&&!busy)sync()})
+
+// Keep the HTML gate inert until the complete module graph and handlers are ready.
+if(!configured||!navigator.locks?.request||!crypto.subtle||!globalThis.AbortSignal?.timeout){
+ loginButton.textContent='Unavailable'
+ $('#notice').textContent=!configured?'Check the Supabase project URL and publishable key. See README.':'Use a current browser over HTTPS with Web Locks and Web Crypto enabled.'
+}else{
+ $('#notice').textContent=''
+ $('#secret').disabled=false
+ loginButton.textContent='Unlock'
+ loginButton.disabled=false
+}
