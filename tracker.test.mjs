@@ -38,15 +38,33 @@ test('Pages assets and module imports resolve under the project path',async()=>{
  async function visit(url){
   assert.ok(url.href.startsWith(base.href),'Asset outside project')
   const file=url.pathname.slice(base.pathname.length)
-  if(file!=='index.html')assert.equal(url.search,'?v=gate-2','Stale asset URL: '+file)
+  if(/\.(mjs|css)$/.test(file))assert.equal(url.search,'?v=gate-2','Stale asset URL: '+file)
   if(seen.has(file))return
   seen.add(file)
+  if(file.endsWith('.png')){
+   const png=await readFile(new URL(file,import.meta.url))
+   const size=file==='apple-touch-icon.png'?180:Number(file.match(/\d+/)[0])
+   assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+   assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[size,size])
+   assert.equal(png[25],2,'Expected RGB without alpha')
+   return
+  }
   const source=await readFile(new URL(file,import.meta.url),'utf8')
+  if(file==='site.webmanifest'){
+   for(const icon of JSON.parse(source).icons){
+    const size=icon.src.match(/\d+/)[0]
+    assert.equal(icon.sizes,size+'x'+size)
+    await visit(new URL(icon.src,url))
+   }
+   return
+  }
   const links=file.endsWith('.html')?/\b(?:src|href)=["']([^"']+)["']/g:/\bfrom\s*["']([^"']+)["']/g
   for(const [,path] of source.matchAll(links))await visit(new URL(path,url))
  }
  await visit(new URL('index.html',base))
- assert.deepEqual([...seen].sort(),['app.mjs','config.mjs','index.html','model.mjs','style.css','sync.mjs'])
+ assert.deepEqual([...seen].sort(),['app.mjs','apple-touch-icon.png','config.mjs','favicon-16.png',
+  'favicon-192.png','favicon-32.png','favicon-512.png','favicon.svg','index.html','model.mjs',
+  'site.webmanifest','style.css','sync.mjs'])
 })
 
 const config={url:'https://dummy.supabase.co',publishableKey:'sb_publishable_dummy'}
